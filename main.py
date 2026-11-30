@@ -11,6 +11,10 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from openai import AsyncOpenAI
 from sqlalchemy.orm import Session, joinedload
 
+from google.oauth2 import id_token
+from google.auth.transport import requests as google_requests
+from schemas import GoogleLoginRequest
+
 from database import get_db
 from models import Usuario, Tarea, Proyecto, Tipo, Estado
 from schemas import (
@@ -281,3 +285,65 @@ def batch_create_tareas(
 
     db.commit()
     return {"status": "success", "message": f"{len(req.tasks)} tareas creadas"}
+
+# google auth
+@app.post("/api/auth/google")
+def google_login(data: GoogleLoginRequest, db: Session = Depends(get_db)):
+    google_client_id = os.getenv("GOOGLE_CLIENT_ID")
+    if not google_client_id:
+        raise HTTPException(status_code=500, detail="Falta configurar GOOGLE_CLIENT_ID")
+
+    try:
+        # 1. Verify the signature, validity period, and audience (Client ID) of the `id_token` against Google's official public key.
+        idinfo = id_token.verify_oauth2_token(
+            data.credential, google_requests.Request(), google_client_id
+        )
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Token de Google inválido o expirado")
+
+    # 2. Extract user information returned by Google
+    email = idinfo.get("email")
+    given_name = idinfo.get("given_name", "Usuario")
+    family_name = idinfo.get("family_name", "Google")
+    picture = idinfo.get("picture", "")
+
+    if not email:
+        raise HTTPException(status_code=400, detail="La cuenta de Google no tiene email")
+
+    # 3. Account Linking: Querying existing users in MySQL by email address
+    user = db.query(Usuario).filter(Usuario.email_usuario == email).first()
+
+    if not user:
+        # If this is the first time the email address is used to log in, a new user is automatically registered in MySQL.
+        base_alias = email.split("@")[0]
+        alias = base_alias
+        # Prevent unique key conflicts for `alias_usuario`
+        if db.query(Usuario).filter(Usuario.alias_usuario == alias).first():
+            alias = f"{base_alias}_{int(datetime.now().timestamp())}"
+
+        # Generate a random hash placeholder that cannot be used for standard password-based login.
+        random_pw = bcrypt.hashpw(os.urandom(16), bcrypt.gensalt()).decode("utf-8")
+
+        user = Usuario(
+            nombre_usuario=given_name,
+            apellido_usuario=family_name,
+            email_usuario=email,
+            alias_usuario=alias,
+            password_user=random_pw,
+            img_ruta=picture,
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+
+    # 4. Issue a JWT token from own system (following the exact same process as a standard login)
+    token = create_access_token(user.alias_usuario)
+    return {
+        "status": "success",
+        "token": token,
+        "data": {
+            "id_usuario": user.id_usuario,
+            "alias": user.alias_usuario,
+            "nombre": f"{user.nombre_usuario} {user.apellido_usuario}",
+        },
+    }

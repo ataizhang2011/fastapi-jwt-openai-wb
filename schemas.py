@@ -50,3 +50,6 @@ class TareaCreate(BaseModel):
 
 class TareaUpdateEstado(BaseModel):
     estado: str
+
+class GoogleLoginRequest(BaseModel):
+    credential: str  # 前端 Google 按钮返回的 id_token
