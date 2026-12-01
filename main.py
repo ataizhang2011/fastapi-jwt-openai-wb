@@ -13,7 +13,8 @@ from sqlalchemy.orm import Session, joinedload
 
 from google.oauth2 import id_token
 from google.auth.transport import requests as google_requests
-from schemas import GoogleLoginRequest
+
+import requests as http_requests
 
 from database import get_db
 from models import Usuario, Tarea, Proyecto, Tipo, Estado
@@ -24,6 +25,9 @@ from schemas import (
     BatchCreateTasksRequest,
     TareaCreate,
     TareaUpdateEstado,
+    GoogleLoginRequest,
+    RegisterRequest,
+    GitHubLoginRequest,
 )
 
 load_dotenv()
@@ -337,6 +341,110 @@ def google_login(data: GoogleLoginRequest, db: Session = Depends(get_db)):
         db.refresh(user)
 
     # 4. Issue a JWT token from own system (following the exact same process as a standard login)
+    token = create_access_token(user.alias_usuario)
+    return {
+        "status": "success",
+        "token": token,
+        "data": {
+            "id_usuario": user.id_usuario,
+            "alias": user.alias_usuario,
+            "nombre": f"{user.nombre_usuario} {user.apellido_usuario}",
+        },
+    }
+
+@app.post("/api/register")
+def register(data: RegisterRequest, db: Session = Depends(get_db)):
+    # Check whether the username or email already exists
+    if db.query(Usuario).filter(Usuario.alias_usuario == data.alias).first():
+        raise HTTPException(status_code=400, detail="El usuario (alias) ya está en uso")
+    if db.query(Usuario).filter(Usuario.email_usuario == data.email).first():
+        raise HTTPException(status_code=400, detail="El correo ya está registrado")
+
+    hashed_pw = bcrypt.hashpw(data.password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    nuevo_usuario = Usuario(
+        nombre_usuario=data.nombre,
+        apellido_usuario=data.apellido,
+        email_usuario=data.email,
+        alias_usuario=data.alias,
+        password_user=hashed_pw,
+    )
+    db.add(nuevo_usuario)
+    db.commit()
+    db.refresh(nuevo_usuario)
+
+    # Issue a JWT immediately upon successful registration to enable automatic login.
+    token = create_access_token(nuevo_usuario.alias_usuario)
+    return {
+        "status": "success",
+        "token": token,
+        "data": {
+            "id_usuario": nuevo_usuario.id_usuario,
+            "alias": nuevo_usuario.alias_usuario,
+            "nombre": f"{nuevo_usuario.nombre_usuario} {nuevo_usuario.apellido_usuario}",
+        },
+    }
+
+@app.post("/api/auth/github")
+def github_login(data: GitHubLoginRequest, db: Session = Depends(get_db)):
+    client_id = os.getenv("GITHUB_CLIENT_ID")
+    client_secret = os.getenv("GITHUB_CLIENT_SECRET")
+    if not client_id or not client_secret:
+        raise HTTPException(status_code=500, detail="Falta configurar GitHub OAuth en el servidor")
+
+    # 1. Exchange the code received from the frontend for an access_token from GitHub.
+    token_res = http_requests.post(
+        "https://github.com",
+        headers={"Accept": "application/json"},
+        data={
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "code": data.code,
+        },
+        timeout=10,
+    ).json()
+
+    access_token = token_res.get("access_token")
+    if not access_token:
+        raise HTTPException(status_code=401, detail="Código de GitHub inválido o expirado")
+
+    # 2. Retrieve GitHub user profile and primary email address using an access_token
+    gh_headers = {"Authorization": f"Bearer {access_token}"}
+    gh_user = http_requests.get("https://github.com", headers=gh_headers, timeout=10).json()
+    
+    email = gh_user.get("email")
+    if not email:
+        # If a user has hidden their public email address, call the `emails` API to retrieve their primary verified email address.
+        emails_res = http_requests.get("https://github.com/emails", headers=gh_headers, timeout=10).json()
+        primary = next((e["email"] for e in emails_res if e.get("primary") and e.get("verified")), None)
+        email = primary or f"{gh_user.get('login')}@github.local"
+
+    gh_login = gh_user.get("login", "github_user")
+    full_name = gh_user.get("name") or gh_login
+    name_parts = full_name.split(" ", 1)
+    given_name = name_parts
+    family_name = name_parts if len(name_parts) > 1 else "GitHub"
+    picture = (gh_user.get("avatar_url") or "")[:250]
+
+    # 3. Automatic account linking (shares the same MySQL user system as Google Login)
+    user = db.query(Usuario).filter(Usuario.email_usuario == email).first()
+    if not user:
+        alias = gh_login
+        if db.query(Usuario).filter(Usuario.alias_usuario == alias).first():
+            alias = f"{gh_login}_{int(datetime.now().timestamp())}"
+
+        random_pw = bcrypt.hashpw(os.urandom(16), bcrypt.gensalt()).decode("utf-8")
+        user = Usuario(
+            nombre_usuario=given_name,
+            apellido_usuario=family_name,
+            email_usuario=email,
+            alias_usuario=alias,
+            password_user=random_pw,
+            img_ruta=picture,
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+
     token = create_access_token(user.alias_usuario)
     return {
         "status": "success",

@@ -52,4 +52,14 @@ class TareaUpdateEstado(BaseModel):
     estado: str
 
 class GoogleLoginRequest(BaseModel):
-    credential: str  # 前端 Google 按钮返回的 id_token
+    credential: str  # fontend  Google return id_token
+
+class RegisterRequest(BaseModel):
+    nombre: str
+    apellido: str
+    email: str
+    alias: str
+    password: str
+
+class GitHubLoginRequest(BaseModel):
+    code: str
