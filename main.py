@@ -455,3 +455,15 @@ def github_login(data: GitHubLoginRequest, db: Session = Depends(get_db)):
             "nombre": f"{user.nombre_usuario} {user.apellido_usuario}",
         },
     }
+
+# ================= Domain v2 Mounting & Auto Table Creation =================
+from database import engine, Base
+from app.domains.career import models as career_models
+from app.domains.career.router import router as career_router
+
+# Automatically create new tables (resume_analyses, mock_interviews) if they don't exist
+Base.metadata.create_all(bind=engine)
+
+# Mount the Career Domain v2 router (/api/v2/career/*)
+app.include_router(career_router)
+
