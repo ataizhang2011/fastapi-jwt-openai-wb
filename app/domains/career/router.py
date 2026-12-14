@@ -5,7 +5,8 @@ from sqlalchemy.orm import Session
 # Reuse core infrastructure and user dependency
 from database import get_db
 from models import Usuario
-from main import get_current_user
+from security import get_current_user
+
 
 from app.domains.career.models import ResumeAnalysis, MockInterview
 from app.domains.career.schemas import (
